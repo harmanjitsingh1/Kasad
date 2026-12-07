@@ -1,9 +1,11 @@
 import '../global.css';
-import { Slot, useRouter, useSegments } from 'expo-router';
 import { useEffect } from 'react';
-import { ActivityIndicator, View } from 'react-native';
+import { Slot, useRouter, useSegments } from 'expo-router';
+import * as SplashScreen from 'expo-splash-screen';
 import { supabase } from '../lib/supabase';
 import { useAuthStore } from '../store/useAuthStore';
+
+SplashScreen.preventAutoHideAsync().catch(() => {});
 
 export default function RootLayout() {
   const { session, isLoading, setSession, fetchProfile } = useAuthStore();
@@ -26,6 +28,7 @@ export default function RootLayout() {
 
   useEffect(() => {
     if (isLoading) return;
+
     const inAuthGroup = segments[0] === '(auth)';
 
     if (!session && !inAuthGroup) {
@@ -33,15 +36,9 @@ export default function RootLayout() {
     } else if (session && inAuthGroup) {
       router.replace('/(tabs)/chats');
     }
-  }, [session, isLoading, segments]);
 
-  if (isLoading) {
-    return (
-      <View className="flex-1 items-center justify-center bg-white">
-        <ActivityIndicator size="large" color="#2563EB" />
-      </View>
-    );
-  }
+    SplashScreen.hideAsync().catch(() => {});
+  }, [session, isLoading, segments]);
 
   return <Slot />;
 }

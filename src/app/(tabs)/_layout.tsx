@@ -1,6 +1,7 @@
 // import '../../global.css';
-import { Tabs } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
+import { Tabs } from 'expo-router';
+import KasadLogo from '../../components/ui/KasadLogo';
 
 export default function TabsLayout() {
   return (
@@ -9,6 +10,7 @@ export default function TabsLayout() {
         name="chats"
         options={{
           title: 'Chats',
+          headerTitle: () => <KasadLogo size={32} />,
           tabBarIcon: ({ color, size }) => <Ionicons name="chatbubbles" size={size} color={typeof color === 'string' ? color : undefined} />,
         }}
       />

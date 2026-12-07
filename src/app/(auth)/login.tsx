@@ -1,6 +1,7 @@
+import { Link, router } from 'expo-router';
 import { useState } from 'react';
-import { View, Text, TextInput, TouchableOpacity, Alert } from 'react-native';
-import { Link } from 'expo-router';
+import { Alert, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import KasadLogo from '../../components/ui/KasadLogo';
 import { supabase } from '../../lib/supabase';
 
 export default function LoginScreen() {
@@ -9,15 +10,30 @@ export default function LoginScreen() {
   const [loading, setLoading] = useState(false);
 
   const handleLogin = async () => {
-    if (!email || !password) return Alert.alert('Error', 'Please fill in all fields');
+    const cleanEmail = email.trim().toLowerCase();
+    if (!cleanEmail || !password) return Alert.alert('Error', 'Please fill in all fields');
+
     setLoading(true);
-    const { error } = await supabase.auth.signInWithPassword({ email: email.trim(), password });
+    const { error } = await supabase.auth.signInWithPassword({ email: cleanEmail, password });
     setLoading(false);
-    if (error) Alert.alert('Login Failed', error.message);
+
+    if (error) {
+      if (error.message.toLowerCase().includes('email not confirmed')) {
+        await supabase.auth.resend({ type: 'signup', email: cleanEmail });
+        Alert.alert('Verify Your Email', 'Your email is not verified yet. We sent a new OTP code.');
+        router.push({ pathname: '/(auth)/verify-otp', params: { email: cleanEmail } });
+        return;
+      }
+      Alert.alert('Login Failed', error.message);
+    }
   };
 
   return (
     <View className="flex-1 justify-center bg-white px-6">
+      <View className="mb-8">
+        <KasadLogo size={52} />
+      </View>
+
       <Text className="text-3xl font-bold text-gray-900 mb-2">Welcome back</Text>
       <Text className="text-gray-500 mb-8">Sign in to continue chatting</Text>
 
