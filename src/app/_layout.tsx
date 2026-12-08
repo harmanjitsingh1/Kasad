@@ -15,12 +15,16 @@ export default function RootLayout() {
   useEffect(() => {
     supabase.auth.getSession().then(({ data: { session } }) => {
       setSession(session);
-      if (session?.user) fetchProfile(session.user.id);
+      if (session?.user?.email_confirmed_at) {
+        fetchProfile(session.user.id);
+      }
     });
 
     const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => {
       setSession(session);
-      if (session?.user) fetchProfile(session.user.id);
+      if (session?.user?.email_confirmed_at) {
+        fetchProfile(session.user.id);
+      }
     });
 
     return () => listener.subscription.unsubscribe();
@@ -30,10 +34,15 @@ export default function RootLayout() {
     if (isLoading) return;
 
     const inAuthGroup = segments[0] === '(auth)';
+    const isVerified = Boolean(session?.user?.email_confirmed_at);
 
-    if (!session && !inAuthGroup) {
-      router.replace('/(auth)/login');
-    } else if (session && inAuthGroup) {
+    if (!session || !isVerified) {
+      // Allow user to stay on login, signup, or verify-otp; otherwise force login
+      if (!inAuthGroup) {
+        router.replace('/(auth)/login');
+      }
+    } else if (session && isVerified && inAuthGroup) {
+      // Verified user -> enter app
       router.replace('/(tabs)/chats');
     }
 
