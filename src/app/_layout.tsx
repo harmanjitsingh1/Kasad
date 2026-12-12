@@ -1,10 +1,11 @@
 import '../global.css';
 import { useCallback, useEffect, useState } from 'react';
-import { View } from 'react-native';
+import { AppState, View } from 'react-native';
 import { Stack, useRouter, useSegments } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import AnimatedSplashScreen from '../components/ui/AnimatedSplashScreen';
 import { supabase } from '../lib/supabase';
+import { chatService } from '../services/chatService';
 import { useAuthStore } from '../store/useAuthStore';
 
 SplashScreen.preventAutoHideAsync().catch(() => {});
@@ -40,6 +41,23 @@ export default function RootLayout() {
 
     return () => listener.subscription.unsubscribe();
   }, []);
+
+  // Track active user online / last_seen presence
+  useEffect(() => {
+    const uid = session?.user?.email_confirmed_at ? session.user.id : null;
+    if (!uid) return;
+
+    chatService.updatePresence(uid, true);
+
+    const sub = AppState.addEventListener('change', (nextState) => {
+      chatService.updatePresence(uid, nextState === 'active');
+    });
+
+    return () => {
+      sub.remove();
+      chatService.updatePresence(uid, false);
+    };
+  }, [session?.user?.id, session?.user?.email_confirmed_at]);
 
   useEffect(() => {
     if (isLoading) return;

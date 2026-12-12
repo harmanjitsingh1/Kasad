@@ -16,6 +16,13 @@ export interface Conversation {
   last_message: string | null;
   last_message_at: string;
   other_user?: Profile; // Joined on client
+  unread_count?: number;
+}
+
+export interface ReplyPreview {
+  id: string;
+  sender_id: string;
+  content: string;
 }
 
 export interface Message {
@@ -24,5 +31,8 @@ export interface Message {
   sender_id: string;
   content: string;
   is_read: boolean;
+  is_delivered?: boolean;
+  reply_to_id?: string | null;
+  _replyPreview?: ReplyPreview | null;
   created_at: string;
 }

@@ -1,4 +1,11 @@
-import { ComponentRef, useCallback, useEffect, useRef, useState } from 'react';
+import {
+  ComponentRef,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   ActivityIndicator,
   FlatList,
@@ -14,11 +21,13 @@ import {
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import type { RealtimeChannel } from '@supabase/supabase-js';
+import { SwipeableMessageRow } from '../../components/chat/SwipeableMessageRow';
 import { UserAvatar } from '../../components/ui/UserAvatar';
 import { supabase } from '../../lib/supabase';
-import { chatService } from '../../services/chatService';
+import { chatService, parseMessageReply } from '../../services/chatService';
 import { useAuthStore } from '../../store/useAuthStore';
-import { Message, Profile } from '../../types';
+import { Message, Profile, ReplyPreview } from '../../types';
 import {
   formatDateSeparator,
   formatLastSeen,
@@ -45,21 +54,42 @@ export default function ChatRoomScreen() {
   const [keyboardPadding, setKeyboardPadding] = useState(0);
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
 
+  // Real-time typing, presence, unread divider & quoted reply state
+  const [isOtherTyping, setIsOtherTyping] = useState(false);
+  const [isOtherPresentInRoom, setIsOtherPresentInRoom] = useState(false);
+  const [firstUnreadId, setFirstUnreadId] = useState<string | null>(null);
+  const [unreadCount, setUnreadCount] = useState(0);
+  const [replyingTo, setReplyingTo] = useState<ChatMessage | null>(null);
+  const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
+
   const listRef = useRef<ComponentRef<typeof FlatList<ChatMessage>>>(null);
+  const inputRef = useRef<ComponentRef<typeof TextInput>>(null);
+  const roomChannelRef = useRef<RealtimeChannel | null>(null);
+
   const baseHeightRef = useRef<number>(0);
   const currentHeightRef = useRef<number>(0);
+  const activeKeyboardHeightRef = useRef<number>(0);
 
-  // Adaptive keyboard spacing across iOS, Android adjustResize, and Android adjustPan/edge-to-edge
+  const lastTypingSentAtRef = useRef<number>(0);
+  const typingStopTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const remoteTypingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const unreadDismissTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Adaptive keyboard spacing across iOS, Android adjustResize, and Android pan/edge-to-edge
   useEffect(() => {
     const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
     const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
 
     const showSub = Keyboard.addListener(showEvent, (e) => {
       const kbHeight = e.endCoordinates.height;
+      activeKeyboardHeightRef.current = kbHeight;
+
       if (Platform.OS === 'ios') {
         setKeyboardPadding(kbHeight);
         return;
       }
+
       const heightReduced =
         baseHeightRef.current > 0 &&
         currentHeightRef.current > 0 &&
@@ -68,6 +98,7 @@ export default function ChatRoomScreen() {
     });
 
     const hideSub = Keyboard.addListener(hideEvent, () => {
+      activeKeyboardHeightRef.current = 0;
       setKeyboardPadding(0);
     });
 
@@ -77,11 +108,40 @@ export default function ChatRoomScreen() {
     };
   }, []);
 
+  const broadcastTyping = useCallback(
+    (isTyping: boolean) => {
+      if (!roomChannelRef.current || !session?.user?.id) return;
+      roomChannelRef.current.send({
+        type: 'broadcast',
+        event: 'typing',
+        payload: { userId: session.user.id, isTyping },
+      });
+    },
+    [session?.user?.id]
+  );
+
+  const broadcastReceipt = useCallback(
+    (type: 'delivered' | 'read') => {
+      if (!roomChannelRef.current || !session?.user?.id) return;
+      roomChannelRef.current.send({
+        type: 'broadcast',
+        event: 'receipt',
+        payload: { userId: session.user.id, type },
+      });
+    },
+    [session?.user?.id]
+  );
+
   // Load conversation metadata + messages and subscribe to real-time updates
   useEffect(() => {
     if (!id || !session?.user) return;
     let cancelled = false;
     const uid = session.user.id;
+
+    const channel = supabase.channel(`room:${id}`, {
+      config: { presence: { key: uid } },
+    });
+    roomChannelRef.current = channel;
 
     const loadRoom = async () => {
       try {
@@ -90,10 +150,36 @@ export default function ChatRoomScreen() {
           chatService.fetchMessages(id),
         ]);
         if (cancelled) return;
+
         if (conv?.other_user) {
           setOtherUser(conv.other_user);
         }
+
+        // Capture oldest unread incoming message before marking as read
+        const unreadIncoming = initialMessages.filter(
+          (m) => m.sender_id !== uid && !m.is_read
+        );
+        if (unreadIncoming.length > 0) {
+          const oldestUnread = unreadIncoming[unreadIncoming.length - 1];
+          setFirstUnreadId(oldestUnread.id);
+          setUnreadCount(unreadIncoming.length);
+
+          if (unreadDismissTimerRef.current) clearTimeout(unreadDismissTimerRef.current);
+          unreadDismissTimerRef.current = setTimeout(() => {
+            setFirstUnreadId(null);
+            setUnreadCount(0);
+          }, 3500);
+        } else {
+          setFirstUnreadId(null);
+          setUnreadCount(0);
+        }
+
         setMessages(initialMessages);
+
+        if (unreadIncoming.length > 0) {
+          await chatService.markMessagesAsRead(id, uid);
+          broadcastReceipt('read');
+        }
       } catch (err) {
         console.warn('Failed to load chat room:', err);
       } finally {
@@ -101,10 +187,7 @@ export default function ChatRoomScreen() {
       }
     };
 
-    loadRoom();
-
-    const channel = supabase
-      .channel(`room:${id}`)
+    channel
       .on(
         'postgres_changes',
         {
@@ -114,12 +197,11 @@ export default function ChatRoomScreen() {
           filter: `conversation_id=eq.${id}`,
         },
         (payload) => {
-          const incoming = payload.new as ChatMessage;
+          const incoming = parseMessageReply(payload.new as ChatMessage);
           setMessages((prev) => {
             if (prev.some((m) => m.id === incoming.id)) {
               return prev;
             }
-            // Replace matching optimistic message if Realtime arrives before sendMessage resolves
             const optimisticIndex = prev.findIndex(
               (m) =>
                 m._status === 'sending' &&
@@ -128,22 +210,112 @@ export default function ChatRoomScreen() {
             );
             if (optimisticIndex !== -1) {
               const next = [...prev];
-              next[optimisticIndex] = { ...incoming, _status: 'sent' };
+              next[optimisticIndex] = {
+                ...incoming,
+                _replyPreview: incoming._replyPreview ?? next[optimisticIndex]._replyPreview,
+                _status: 'sent',
+              };
               return next;
             }
             return [{ ...incoming, _status: 'sent' }, ...prev];
           });
+
+          if (incoming.sender_id !== uid) {
+            setIsOtherTyping(false);
+            chatService.markMessagesAsRead(id, uid);
+            broadcastReceipt('read');
+          }
         }
       )
-      .subscribe();
+      .on(
+        'postgres_changes',
+        {
+          event: 'UPDATE',
+          schema: 'public',
+          table: 'messages',
+          filter: `conversation_id=eq.${id}`,
+        },
+        (payload) => {
+          const updated = payload.new as Message;
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === updated.id
+                ? {
+                    ...m,
+                    is_read: updated.is_read,
+                    is_delivered: updated.is_delivered ?? m.is_delivered,
+                  }
+                : m
+            )
+          );
+        }
+      )
+      .on('broadcast', { event: 'typing' }, ({ payload }) => {
+        if (!payload || payload.userId === uid) return;
+        const typingNow = Boolean(payload.isTyping);
+        setIsOtherTyping(typingNow);
+
+        if (remoteTypingTimeoutRef.current) {
+          clearTimeout(remoteTypingTimeoutRef.current);
+          remoteTypingTimeoutRef.current = null;
+        }
+        if (typingNow) {
+          remoteTypingTimeoutRef.current = setTimeout(() => {
+            setIsOtherTyping(false);
+          }, 4000);
+        }
+      })
+      .on('broadcast', { event: 'receipt' }, ({ payload }) => {
+        if (!payload || payload.userId === uid) return;
+        if (payload.type === 'read') {
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.sender_id === uid
+                ? { ...m, is_delivered: true, is_read: true }
+                : m
+            )
+          );
+        } else if (payload.type === 'delivered') {
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.sender_id === uid ? { ...m, is_delivered: true } : m
+            )
+          );
+        }
+      })
+      .on('presence', { event: 'sync' }, () => {
+        const state = channel.presenceState();
+        const othersPresent = Object.keys(state).some((key) => key !== uid);
+        setIsOtherPresentInRoom(othersPresent);
+        if (othersPresent) {
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.sender_id === uid ? { ...m, is_delivered: true } : m
+            )
+          );
+        }
+      })
+      .subscribe(async (status) => {
+        if (status === 'SUBSCRIBED') {
+          await channel.track({ online_at: new Date().toISOString() });
+        }
+      });
+
+    loadRoom();
 
     return () => {
       cancelled = true;
+      if (typingStopTimerRef.current) clearTimeout(typingStopTimerRef.current);
+      if (remoteTypingTimeoutRef.current) clearTimeout(remoteTypingTimeoutRef.current);
+      if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
+      if (unreadDismissTimerRef.current) clearTimeout(unreadDismissTimerRef.current);
+      broadcastTyping(false);
+      roomChannelRef.current = null;
       supabase.removeChannel(channel);
     };
-  }, [id, session]);
+  }, [id, session, broadcastReceipt, broadcastTyping]);
 
-  // Live recipient presence updates
+  // Live recipient profile presence updates
   useEffect(() => {
     const otherId = otherUser?.id;
     if (!otherId) return;
@@ -159,7 +331,17 @@ export default function ChatRoomScreen() {
           filter: `id=eq.${otherId}`,
         },
         (payload) => {
-          setOtherUser(payload.new as Profile);
+          const updatedProfile = payload.new as Profile;
+          setOtherUser(updatedProfile);
+          if (updatedProfile.is_online) {
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.sender_id === session?.user?.id
+                  ? { ...m, is_delivered: true }
+                  : m
+              )
+            );
+          }
         }
       )
       .subscribe();
@@ -167,18 +349,67 @@ export default function ChatRoomScreen() {
     return () => {
       supabase.removeChannel(profileChannel);
     };
-  }, [otherUser?.id]);
+  }, [otherUser?.id, session?.user?.id]);
+
+  const handleTextChange = (value: string) => {
+    setText(value);
+
+    if (typingStopTimerRef.current) {
+      clearTimeout(typingStopTimerRef.current);
+    }
+
+    if (value.trim().length > 0) {
+      const now = Date.now();
+      if (now - lastTypingSentAtRef.current > 1500) {
+        lastTypingSentAtRef.current = now;
+        broadcastTyping(true);
+      }
+      typingStopTimerRef.current = setTimeout(() => {
+        broadcastTyping(false);
+        lastTypingSentAtRef.current = 0;
+      }, 2500);
+    } else {
+      lastTypingSentAtRef.current = 0;
+      broadcastTyping(false);
+    }
+  };
+
+  const handleTriggerReply = useCallback((target: ChatMessage) => {
+    if (target._status === 'failed') return;
+    setReplyingTo(target);
+    setTimeout(() => {
+      inputRef.current?.focus();
+    }, 60);
+  }, []);
 
   const sendText = useCallback(
-    async (rawContent: string, retryTempId?: string) => {
+    async (rawContent: string, retryMessage?: ChatMessage) => {
       const trimmed = rawContent.trim();
       if (!trimmed || !session?.user || !id) return;
 
-      const tempId = retryTempId ?? `temp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const replyTarget = retryMessage
+        ? retryMessage._replyPreview ?? null
+        : replyingTo
+        ? {
+            id: replyingTo.id,
+            sender_id: replyingTo.sender_id,
+            content: replyingTo.content,
+          }
+        : null;
 
-      if (retryTempId) {
+      const tempId =
+        retryMessage?.id ??
+        `temp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+
+      if (typingStopTimerRef.current) {
+        clearTimeout(typingStopTimerRef.current);
+      }
+      lastTypingSentAtRef.current = 0;
+      broadcastTyping(false);
+
+      if (retryMessage) {
         setMessages((prev) =>
-          prev.map((m) => (m.id === retryTempId ? { ...m, _status: 'sending' } : m))
+          prev.map((m) => (m.id === retryMessage.id ? { ...m, _status: 'sending' } : m))
         );
       } else {
         const optimistic: ChatMessage = {
@@ -187,25 +418,42 @@ export default function ChatRoomScreen() {
           sender_id: session.user.id,
           content: trimmed,
           is_read: false,
+          is_delivered: Boolean(otherUser?.is_online || isOtherPresentInRoom),
+          reply_to_id: replyTarget?.id ?? null,
+          _replyPreview: replyTarget,
           created_at: new Date().toISOString(),
           _status: 'sending',
         };
         setMessages((prev) => [optimistic, ...prev]);
         setText('');
+        setReplyingTo(null);
         listRef.current?.scrollToOffset({ offset: 0, animated: true });
       }
 
       try {
-        const persisted = await chatService.sendMessage(id, session.user.id, trimmed);
+        const persisted = await chatService.sendMessage(
+          id,
+          session.user.id,
+          trimmed,
+          replyTarget
+        );
         if (!persisted) return;
 
+        const isRecipientActive = Boolean(otherUser?.is_online || isOtherPresentInRoom);
         setMessages((prev) => {
           const alreadyExists = prev.some((m) => m.id === persisted.id);
           if (alreadyExists) {
             return prev.filter((m) => m.id !== tempId);
           }
           return prev.map((m) =>
-            m.id === tempId ? { ...persisted, _status: 'sent' } : m
+            m.id === tempId
+              ? {
+                  ...persisted,
+                  is_delivered: persisted.is_delivered ?? isRecipientActive,
+                  _replyPreview: persisted._replyPreview ?? replyTarget,
+                  _status: 'sent',
+                }
+              : m
           );
         });
       } catch {
@@ -214,7 +462,42 @@ export default function ChatRoomScreen() {
         );
       }
     },
-    [id, session]
+    [
+      id,
+      session,
+      replyingTo,
+      otherUser?.is_online,
+      isOtherPresentInRoom,
+      broadcastTyping,
+    ]
+  );
+
+  const messagesById = useMemo(() => {
+    const map = new Map<string, ChatMessage>();
+    for (const m of messages) {
+      map.set(m.id, m);
+    }
+    return map;
+  }, [messages]);
+
+  const scrollToQuotedMessage = useCallback(
+    (targetId: string) => {
+      const idx = messages.findIndex((m) => m.id === targetId);
+      if (idx === -1) return;
+
+      listRef.current?.scrollToIndex({
+        index: idx,
+        animated: true,
+        viewPosition: 0.5,
+      });
+
+      setHighlightedMessageId(targetId);
+      if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
+      highlightTimerRef.current = setTimeout(() => {
+        setHighlightedMessageId(null);
+      }, 1200);
+    },
+    [messages]
   );
 
   const handleScroll = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
@@ -223,14 +506,20 @@ export default function ChatRoomScreen() {
   };
 
   const displayName = otherUser?.full_name || name || 'Chat';
-  const statusText = otherUser
-    ? otherUser.is_online
+  const isOnlineNow = Boolean(otherUser?.is_online || isOtherPresentInRoom);
+  const statusText = isOtherTyping
+    ? 'Typing...'
+    : otherUser
+    ? isOnlineNow
       ? 'Online'
       : formatLastSeen(otherUser.last_seen)
+    : isOnlineNow
+    ? 'Online'
     : 'Kasad';
 
   const canSend = text.trim().length > 0;
-  const bottomInset = keyboardPadding > 0 ? keyboardPadding : insets.bottom;
+  const composerBottomPadding =
+    keyboardPadding > 0 ? keyboardPadding + 8 : Math.max(insets.bottom, 12);
 
   return (
     <View
@@ -238,8 +527,14 @@ export default function ChatRoomScreen() {
       onLayout={(e) => {
         const h = e.nativeEvent.layout.height;
         currentHeightRef.current = h;
-        if (keyboardPadding === 0 && h > baseHeightRef.current) {
+        if (activeKeyboardHeightRef.current === 0 && h > baseHeightRef.current) {
           baseHeightRef.current = h;
+        } else if (
+          Platform.OS === 'android' &&
+          activeKeyboardHeightRef.current > 0 &&
+          baseHeightRef.current - h > 80
+        ) {
+          setKeyboardPadding(0);
         }
       }}
     >
@@ -258,7 +553,7 @@ export default function ChatRoomScreen() {
           <UserAvatar
             name={displayName}
             avatarUrl={otherUser?.avatar_url}
-            isOnline={otherUser?.is_online}
+            isOnline={isOnlineNow}
             size="sm"
             tone="soft"
           />
@@ -269,7 +564,11 @@ export default function ChatRoomScreen() {
             </Text>
             <Text
               className={`text-xs font-medium ${
-                otherUser?.is_online ? 'text-emerald-600' : 'text-gray-500'
+                isOtherTyping
+                  ? 'text-blue-600 font-semibold'
+                  : isOnlineNow
+                  ? 'text-emerald-600'
+                  : 'text-gray-500'
               }`}
               numberOfLines={1}
             >
@@ -312,6 +611,12 @@ export default function ChatRoomScreen() {
             inverted
             keyExtractor={(item) => item.id}
             onScroll={handleScroll}
+            onScrollToIndexFailed={({ index }) => {
+              listRef.current?.scrollToOffset({
+                offset: index * 72,
+                animated: true,
+              });
+            }}
             scrollEventThrottle={16}
             keyboardDismissMode="interactive"
             keyboardShouldPersistTaps="handled"
@@ -327,6 +632,7 @@ export default function ChatRoomScreen() {
 
               const showDatePill =
                 !olderMsg || !isSameCalendarDay(item.created_at, olderMsg.created_at);
+              const showUnreadDivider = item.id === firstUnreadId && unreadCount > 0;
               const isLastInBurst =
                 !newerMsg ||
                 newerMsg.sender_id !== item.sender_id ||
@@ -334,6 +640,16 @@ export default function ChatRoomScreen() {
 
               const isFailed = item._status === 'failed';
               const isSending = item._status === 'sending';
+              const isRead = Boolean(item.is_read);
+              const isDelivered = Boolean(
+                item.is_delivered || isRead || isOtherPresentInRoom || otherUser?.is_online
+              );
+
+              const quotedTarget = item.reply_to_id
+                ? messagesById.get(item.reply_to_id) ?? item._replyPreview ?? null
+                : item._replyPreview ?? null;
+
+              const isHighlighted = highlightedMessageId === item.id;
 
               return (
                 <View>
@@ -347,66 +663,117 @@ export default function ChatRoomScreen() {
                     </View>
                   )}
 
-                  <TouchableOpacity
-                    activeOpacity={isFailed ? 0.75 : 1}
-                    disabled={!isFailed}
-                    onPress={() => isFailed && sendText(item.content, item.id)}
-                    className={`max-w-[80%] px-3.5 py-2.5 rounded-2xl ${
-                      isLastInBurst ? 'mb-3' : 'mb-1'
-                    } ${
-                      isMe
-                        ? `self-end ${
-                            isFailed ? 'bg-red-600' : 'bg-blue-600'
-                          } ${isLastInBurst ? 'rounded-br-sm' : ''}`
-                        : `self-start bg-white border border-gray-200/80 ${
-                            isLastInBurst ? 'rounded-bl-sm' : ''
-                          }`
-                    }`}
+                  {showUnreadDivider && (
+                    <View className="flex-row items-center my-3">
+                      <View className="flex-1 h-px bg-blue-200" />
+                      <View className="mx-3 bg-blue-50 border border-blue-200 px-3 py-1 rounded-full">
+                        <Text className="text-[11px] font-semibold text-blue-700">
+                          {unreadCount} unread {unreadCount === 1 ? 'message' : 'messages'}
+                        </Text>
+                      </View>
+                      <View className="flex-1 h-px bg-blue-200" />
+                    </View>
+                  )}
+
+                  <SwipeableMessageRow
+                    enabled={!isFailed}
+                    onReply={() => handleTriggerReply(item)}
                   >
-                    <Text
-                      className={`text-[15px] leading-5 ${
-                        isMe ? 'text-white' : 'text-gray-900'
+                    <TouchableOpacity
+                      activeOpacity={isFailed ? 0.75 : 0.9}
+                      onPress={() => isFailed && sendText(item.content, item)}
+                      onLongPress={() => !isFailed && handleTriggerReply(item)}
+                      delayLongPress={260}
+                      className={`max-w-[82%] px-3.5 py-2.5 rounded-2xl ${
+                        isLastInBurst ? 'mb-3' : 'mb-1'
+                      } ${
+                        isMe
+                          ? `self-end ${
+                              isFailed
+                                ? 'bg-red-50 border border-red-200'
+                                : isHighlighted
+                                ? 'bg-blue-200 border border-blue-400'
+                                : 'bg-blue-100 border border-blue-200/80'
+                            } ${isLastInBurst ? 'rounded-br-sm' : ''}`
+                          : `self-start ${
+                              isHighlighted
+                                ? 'bg-blue-50 border border-blue-300'
+                                : 'bg-white border border-gray-200/80'
+                            } ${isLastInBurst ? 'rounded-bl-sm' : ''}`
                       }`}
                     >
-                      {item.content}
-                    </Text>
+                      {quotedTarget && (
+                        <TouchableOpacity
+                          activeOpacity={0.75}
+                          onPress={() => scrollToQuotedMessage(quotedTarget.id)}
+                          className={`mb-2 rounded-xl px-2.5 py-1.5 border-l-4 border-blue-600 ${
+                            isMe ? 'bg-white/75' : 'bg-gray-100'
+                          }`}
+                        >
+                          <Text
+                            className="text-[11px] font-bold text-blue-600"
+                            numberOfLines={1}
+                          >
+                            {quotedTarget.sender_id === session?.user?.id
+                              ? 'You'
+                              : displayName}
+                          </Text>
+                          <Text
+                            className="text-xs text-gray-600 mt-0.5"
+                            numberOfLines={2}
+                          >
+                            {quotedTarget.content}
+                          </Text>
+                        </TouchableOpacity>
+                      )}
 
-                    <View className="flex-row items-center justify-end mt-1 gap-1">
                       <Text
-                        className={`text-[11px] ${
-                          isMe
-                            ? isFailed
-                              ? 'text-red-100'
-                              : 'text-blue-100'
-                            : 'text-gray-400'
+                        className={`text-[15px] leading-5 ${
+                          isFailed ? 'text-red-900' : 'text-gray-900'
                         }`}
                       >
-                        {isFailed ? 'Failed • Tap to retry' : formatMessageTime(item.created_at)}
+                        {item.content}
                       </Text>
 
-                      {isMe && (
-                        <Ionicons
-                          name={
+                      <View className="flex-row items-center justify-end mt-1 gap-1">
+                        <Text
+                          className={`text-[11px] ${
                             isFailed
-                              ? 'alert-circle'
-                              : isSending
-                              ? 'time-outline'
-                              : item.is_read
-                              ? 'checkmark-done'
-                              : 'checkmark'
-                          }
-                          size={13}
-                          color={
-                            isFailed
-                              ? '#FEE2E2'
-                              : item.is_read
-                              ? '#BFDBFE'
-                              : '#DBEAFE'
-                          }
-                        />
-                      )}
-                    </View>
-                  </TouchableOpacity>
+                              ? 'text-red-600 font-medium'
+                              : isMe
+                              ? 'text-gray-500'
+                              : 'text-gray-400'
+                          }`}
+                        >
+                          {isFailed
+                            ? 'Failed • Tap to retry'
+                            : formatMessageTime(item.created_at)}
+                        </Text>
+
+                        {isMe && (
+                          <Ionicons
+                            name={
+                              isFailed
+                                ? 'alert-circle'
+                                : isSending
+                                ? 'time-outline'
+                                : isRead || isDelivered
+                                ? 'checkmark-done'
+                                : 'checkmark'
+                            }
+                            size={14}
+                            color={
+                              isFailed
+                                ? '#DC2626'
+                                : isRead
+                                ? '#2563EB'
+                                : '#6B7280'
+                            }
+                          />
+                        )}
+                      </View>
+                    </TouchableOpacity>
+                  </SwipeableMessageRow>
                 </View>
               );
             }}
@@ -426,19 +793,43 @@ export default function ChatRoomScreen() {
 
       {/* Bottom Message Composer */}
       <View
-        style={{ paddingBottom: Math.max(bottomInset, 8) }}
-        className="bg-white border-t border-gray-100 px-3 pt-2"
+        style={{ paddingBottom: composerBottomPadding }}
+        className="bg-white border-t border-gray-100 px-3.5 pt-2.5"
       >
-        <View className="flex-row items-end">
+        {replyingTo && (
+          <View className="flex-row items-center bg-gray-50 border border-gray-200/80 rounded-2xl px-3 py-2 mb-2">
+            <View className="w-1 self-stretch bg-blue-600 rounded-full mr-2.5" />
+            <View className="flex-1 mr-2">
+              <Text className="text-xs font-bold text-blue-600" numberOfLines={1}>
+                Replying to{' '}
+                {replyingTo.sender_id === session?.user?.id ? 'You' : displayName}
+              </Text>
+              <Text className="text-xs text-gray-600 mt-0.5" numberOfLines={1}>
+                {replyingTo.content}
+              </Text>
+            </View>
+            <TouchableOpacity
+              onPress={() => setReplyingTo(null)}
+              accessibilityLabel="Cancel reply"
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              className="w-6 h-6 rounded-full bg-gray-200/80 items-center justify-center"
+            >
+              <Ionicons name="close" size={14} color="#4B5563" />
+            </TouchableOpacity>
+          </View>
+        )}
+
+        <View className="flex-row items-end gap-2.5">
           <TextInput
-            className="flex-1 bg-gray-100 border border-gray-200/70 rounded-3xl px-4 py-2.5 text-base text-gray-900 mr-2"
-            style={{ maxHeight: 112 }}
+            ref={inputRef}
+            className="flex-1 bg-gray-100 border border-gray-200/70 rounded-3xl px-4 py-2.5 text-base text-gray-900"
+            style={{ minHeight: 44, maxHeight: 112, textAlignVertical: 'center' }}
             placeholder="Message..."
             placeholderTextColor="#9CA3AF"
             multiline
             maxLength={2000}
             value={text}
-            onChangeText={setText}
+            onChangeText={handleTextChange}
           />
           <TouchableOpacity
             onPress={() => sendText(text)}

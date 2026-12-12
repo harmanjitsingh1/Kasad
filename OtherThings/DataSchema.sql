@@ -25,7 +25,9 @@ create table public.messages (
   conversation_id uuid references public.conversations(id) on delete cascade not null,
   sender_id uuid references public.profiles(id) not null,
   content text not null,
+  is_delivered boolean default false,
   is_read boolean default false,
+  reply_to_id uuid references public.messages(id) on delete set null,
   created_at timestamptz default now()
 );
 
@@ -73,3 +75,10 @@ create policy "Users can view messages in their chats"
   );
 create policy "Users can insert messages in their chats"
   on public.messages for insert with check (auth.uid() = sender_id);
+create policy "Users can update messages in their chats"
+  on public.messages for update using (
+    exists (
+      select 1 from public.conversations c
+      where c.id = conversation_id and (c.user1_id = auth.uid() or c.user2_id = auth.uid())
+    )
+  );

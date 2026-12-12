@@ -16,6 +16,7 @@ import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 import KasadLogo from '../../../components/ui/KasadLogo';
 import { UserAvatar } from '../../../components/ui/UserAvatar';
 import { supabase } from '../../../lib/supabase';
+import { chatService, stripReplyEnvelope } from '../../../services/chatService';
 import { useAuthStore } from '../../../store/useAuthStore';
 import { Conversation } from '../../../types';
 import { formatConversationTime } from '../../../utils/dateFormat';
@@ -41,9 +42,14 @@ export default function ChatsScreen() {
       .order('last_message_at', { ascending: false });
 
     if (!error && data) {
+      const convIds = data.map((c: any) => c.id);
+      const unreadMap = await chatService.fetchUnreadCounts(convIds, uid);
+
       const formatted = data.map((c: any) => ({
         ...c,
+        last_message: c.last_message ? stripReplyEnvelope(c.last_message) : c.last_message,
         other_user: c.user1_id === uid ? c.user2 : c.user1,
+        unread_count: unreadMap[c.id] || 0,
       }));
       setConversations(formatted);
     }
@@ -59,16 +65,25 @@ export default function ChatsScreen() {
 
   useEffect(() => {
     loadConversations();
+    const uid = session?.user?.id;
     const channel = supabase
       .channel('inbox-updates')
       .on('postgres_changes', { event: '*', schema: 'public', table: 'conversations' }, loadConversations)
-      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages' }, loadConversations)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'messages' }, (payload) => {
+        if (payload.eventType === 'INSERT') {
+          const msg = payload.new as { conversation_id?: string; sender_id?: string };
+          if (uid && msg.conversation_id && msg.sender_id && msg.sender_id !== uid) {
+            chatService.markMessagesAsDelivered(msg.conversation_id, uid);
+          }
+        }
+        loadConversations();
+      })
       .subscribe();
 
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [loadConversations]);
+  }, [loadConversations, session?.user?.id]);
 
   const filteredConversations = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
@@ -209,13 +224,35 @@ export default function ChatsScreen() {
                   >
                     {item.other_user?.full_name || 'User'}
                   </Text>
-                  <Text className="text-xs text-gray-400 font-medium">
+                  <Text
+                    className={`text-xs font-medium ${
+                      item.unread_count && item.unread_count > 0
+                        ? 'text-emerald-600 font-semibold'
+                        : 'text-gray-400'
+                    }`}
+                  >
                     {formatConversationTime(item.last_message_at)}
                   </Text>
                 </View>
-                <Text className="text-sm text-gray-500" numberOfLines={1}>
-                  {item.last_message || 'Say hello!'}
-                </Text>
+                <View className="flex-row items-center justify-between">
+                  <Text
+                    className={`text-sm flex-1 mr-2 ${
+                      item.unread_count && item.unread_count > 0
+                        ? 'text-gray-900 font-medium'
+                        : 'text-gray-500'
+                    }`}
+                    numberOfLines={1}
+                  >
+                    {item.last_message || 'Say hello!'}
+                  </Text>
+                  {Boolean(item.unread_count && item.unread_count > 0) && (
+                    <View className="min-w-[20px] h-5 px-1.5 rounded-full bg-emerald-500 items-center justify-center">
+                      <Text className="text-white text-[11px] font-bold">
+                        {item.unread_count! > 999 ? '999+' : item.unread_count}
+                      </Text>
+                    </View>
+                  )}
+                </View>
               </View>
             </TouchableOpacity>
           )}
