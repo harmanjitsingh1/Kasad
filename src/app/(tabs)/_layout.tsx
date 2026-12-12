@@ -1,33 +1,29 @@
-// import '../../global.css';
-import { Ionicons } from '@expo/vector-icons';
-import { Tabs } from 'expo-router';
-import KasadLogo from '../../components/ui/KasadLogo';
+import { NativeTabs } from 'expo-router/native-tabs';
 
 export default function TabsLayout() {
   return (
-    <Tabs screenOptions={{ tabBarActiveTintColor: '#2563EB', headerTitleStyle: { fontWeight: '700' } }}>
-      <Tabs.Screen
-        name="chats"
-        options={{
-          title: 'Chats',
-          headerTitle: () => <KasadLogo size={32} />,
-          tabBarIcon: ({ color, size }) => <Ionicons name="chatbubbles" size={size} color={typeof color === 'string' ? color : undefined} />,
-        }}
-      />
-      <Tabs.Screen
-        name="contacts"
-        options={{
-          title: 'People',
-          tabBarIcon: ({ color, size }) => <Ionicons name="people" size={size} color={typeof color === 'string' ? color : undefined} />,
-        }}
-      />
-      <Tabs.Screen
-        name="profile"
-        options={{
-          title: 'Profile',
-          tabBarIcon: ({ color, size }) => <Ionicons name="person" size={size} color={typeof color === 'string' ? color : undefined} />,
-        }}
-      />
-    </Tabs>
+    <NativeTabs tintColor="#2563EB" indicatorColor="#DBEAFE">
+      <NativeTabs.Trigger name="chats">
+        <NativeTabs.Trigger.Icon
+          sf={{ default: 'bubble.left.and.bubble.right', selected: 'bubble.left.and.bubble.right.fill' }}
+          md="forum"
+        />
+        <NativeTabs.Trigger.Label>Chats</NativeTabs.Trigger.Label>
+      </NativeTabs.Trigger>
+      <NativeTabs.Trigger name="contacts">
+        <NativeTabs.Trigger.Icon
+          sf={{ default: 'person.2', selected: 'person.2.fill' }}
+          md={{ default: 'people_outline', selected: 'people' }}
+        />
+        <NativeTabs.Trigger.Label>People</NativeTabs.Trigger.Label>
+      </NativeTabs.Trigger>
+      <NativeTabs.Trigger name="profile">
+        <NativeTabs.Trigger.Icon
+          sf={{ default: 'person', selected: 'person.fill' }}
+          md={{ default: 'person_outline', selected: 'person' }}
+        />
+        <NativeTabs.Trigger.Label>Profile</NativeTabs.Trigger.Label>
+      </NativeTabs.Trigger>
+    </NativeTabs>
   );
 }

@@ -1,18 +1,29 @@
 import '../global.css';
-import { useEffect } from 'react';
-import { Slot, useRouter, useSegments } from 'expo-router';
+import { useCallback, useEffect, useState } from 'react';
+import { View } from 'react-native';
+import { Stack, useRouter, useSegments } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
+import AnimatedSplashScreen from '../components/ui/AnimatedSplashScreen';
 import { supabase } from '../lib/supabase';
 import { useAuthStore } from '../store/useAuthStore';
 
 SplashScreen.preventAutoHideAsync().catch(() => {});
+SplashScreen.setOptions({ duration: 300, fade: true });
 
 export default function RootLayout() {
   const { session, isLoading, setSession, fetchProfile } = useAuthStore();
+  const [showSplash, setShowSplash] = useState(true);
   const segments = useSegments();
   const router = useRouter();
 
+  const handleSplashFinish = useCallback(() => {
+    setShowSplash(false);
+  }, []);
+
   useEffect(() => {
+    // Hand off seamlessly from the native splash screen to our animated splash overlay
+    SplashScreen.hideAsync().catch(() => {});
+
     supabase.auth.getSession().then(({ data: { session } }) => {
       setSession(session);
       if (session?.user?.email_confirmed_at) {
@@ -45,9 +56,22 @@ export default function RootLayout() {
       // Verified user -> enter app
       router.replace('/(tabs)/chats');
     }
-
-    SplashScreen.hideAsync().catch(() => {});
   }, [session, isLoading, segments]);
 
-  return <Slot />;
+  return (
+    <View className="flex-1 bg-white">
+      <Stack screenOptions={{ headerShown: false }}>
+        <Stack.Screen name="index" />
+        <Stack.Screen name="(auth)" />
+        <Stack.Screen name="(tabs)" />
+        <Stack.Screen name="chat/[id]" options={{ animation: 'slide_from_right' }} />
+      </Stack>
+      {showSplash && (
+        <AnimatedSplashScreen
+          isAppReady={!isLoading}
+          onFinish={handleSplashFinish}
+        />
+      )}
+    </View>
+  );
 }

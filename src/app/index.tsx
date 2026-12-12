@@ -1,19 +1,13 @@
 import { Redirect } from 'expo-router';
-import { ActivityIndicator, View } from 'react-native';
-import KasadLogo from '../components/ui/KasadLogo';
+import { View } from 'react-native';
 import { useAuthStore } from '../store/useAuthStore';
 
 export default function Index() {
   const { session, isLoading } = useAuthStore();
 
-  // While checking Supabase session, show branded Kasad screen
+  // RootLayout renders AnimatedSplashScreen above <Slot /> while loading
   if (isLoading) {
-    return (
-      <View className="flex-1 items-center justify-center bg-white">
-        <KasadLogo size={64} />
-        <ActivityIndicator size="small" color="#2563EB" className="mt-6" />
-      </View>
-    );
+    return <View className="flex-1 bg-white" />;
   }
 
   // Explicitly redirect to the right stack

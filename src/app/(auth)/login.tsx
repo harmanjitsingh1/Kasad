@@ -1,23 +1,22 @@
-import { useState } from 'react';
+import { ComponentRef, useRef, useState } from 'react';
 import {
   View,
   Text,
   TextInput,
   TouchableOpacity,
   Alert,
-  KeyboardAvoidingView,
-  ScrollView,
-  Platform,
 } from 'react-native';
 import { Link, useRouter } from 'expo-router';
-import { SafeAreaView } from 'react-native-safe-area-context';
 import { supabase } from '../../lib/supabase';
 import KasadLogo from '../../components/ui/KasadLogo';
+import { KeyboardAwareWrapper } from '../../components/ui/KeyboardAwareWrapper';
+import { PasswordInput } from '../../components/ui/PasswordInput';
 
 export default function LoginScreen() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
+  const passwordRef = useRef<ComponentRef<typeof TextInput>>(null);
   const router = useRouter();
 
   const handleLogin = async () => {
@@ -60,17 +59,9 @@ export default function LoginScreen() {
   };
 
   return (
-    <SafeAreaView className="flex-1 bg-white">
-      <KeyboardAvoidingView
-        className="flex-1"
-        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-      >
-        <ScrollView
-          contentContainerStyle={{ flexGrow: 1, justifyContent: 'center' }}
-          keyboardShouldPersistTaps="handled"
-          showsVerticalScrollIndicator={false}
-          className="px-6 py-8"
-        >
+    <KeyboardAwareWrapper>
+      {({ onInputFocus }) => (
+        <>
           <View className="mb-8">
             <KasadLogo size={52} />
           </View>
@@ -85,15 +76,17 @@ export default function LoginScreen() {
             autoCapitalize="none"
             keyboardType="email-address"
             returnKeyType="next"
+            submitBehavior="submit"
+            onFocus={onInputFocus}
+            onSubmitEditing={() => passwordRef.current?.focus()}
             value={email}
             onChangeText={setEmail}
           />
-          <TextInput
-            className="border border-gray-300 rounded-xl px-4 py-3.5 mb-6 text-base text-gray-900"
+          <PasswordInput
+            ref={passwordRef}
             placeholder="Password"
-            placeholderTextColor="#9CA3AF"
-            secureTextEntry
             returnKeyType="done"
+            onFocus={onInputFocus}
             onSubmitEditing={handleLogin}
             value={password}
             onChangeText={setPassword}
@@ -116,8 +109,8 @@ export default function LoginScreen() {
               </Text>
             </TouchableOpacity>
           </Link>
-        </ScrollView>
-      </KeyboardAvoidingView>
-    </SafeAreaView>
+        </>
+      )}
+    </KeyboardAwareWrapper>
   );
 }
